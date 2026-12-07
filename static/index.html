@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playlist Sync</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1 id="pl-title">Playlist</h1>
+    <div class="stats" id="stats"></div>
+  </div>
+  <div class="jobbox">
+    <div class="jobstatus" id="jobstatus">Idle</div>
+    <div class="progress" id="progress" hidden><div id="progress-bar"></div></div>
+  </div>
+  <div class="actions">
+    <button id="btn-refresh" title="Fetch the current playlist listing (no downloads)">Refresh list</button>
+    <button id="btn-sync" class="primary" title="Refresh, then download everything not yet downloaded">Sync now</button>
+    <button id="btn-cancel" class="danger" hidden>Cancel</button>
+    <button id="btn-panel" class="icon" title="Settings &amp; log" aria-label="Settings and log">⚙</button>
+  </div>
+</header>
+
+<section class="filters">
+  <input id="q" type="search" placeholder='Search…   e.g.  miku -remix  ch:32ki  "exact phrase"  /regex/' autocomplete="off" spellcheck="false">
+  <select id="f-status" title="Status">
+    <option value="">All tracks</option>
+    <option value="available">Available on YouTube</option>
+    <option value="downloaded">Downloaded</option>
+    <option value="missing">Not downloaded</option>
+    <option value="new">New (last refresh)</option>
+    <option value="recent">Added in last 30 days</option>
+    <option value="error">Download failed</option>
+    <option value="unplayed">Never played</option>
+    <option value="noembed">Can't play embedded</option>
+    <option value="gone">Deleted / private</option>
+    <option value="removed">Removed from playlist</option>
+  </select>
+  <select id="f-channel" title="Channel"><option value="">All channels</option></select>
+  <label class="range" title="Duration in minutes">⏱
+    <input id="f-dmin" type="number" min="0" step="0.5" placeholder="min"> –
+    <input id="f-dmax" type="number" min="0" step="0.5" placeholder="max"> min
+  </label>
+  <label class="range" title="Upload date. Approximate: YouTube's playlist listing only says e.g. &quot;3 years ago&quot;">uploaded
+    <input id="f-from" type="date" aria-label="Uploaded on or after"> –
+    <input id="f-to" type="date" aria-label="Uploaded on or before">
+  </label>
+  <select id="f-sort" title="Sort">
+    <option value="position">Playlist order</option>
+    <option value="title">Title</option>
+    <option value="channel">Channel</option>
+    <option value="duration">Duration</option>
+    <option value="views">Views</option>
+    <option value="uploaded">Upload date</option>
+    <option value="added">Date added</option>
+    <option value="plays">Most played</option>
+    <option value="played">Last played</option>
+  </select>
+  <button id="f-dir" class="icon" title="Sort direction" aria-label="Sort direction">↑</button>
+  <button id="f-reset" title="Clear all filters">Reset</button>
+  <span class="count" id="count"></span>
+</section>
+
+<main id="list" class="list"></main>
+<div id="empty" class="empty" hidden>No tracks match these filters.</div>
+
+<!-- YouTube player: one fixed container, repositioned per mode (moving an iframe in the DOM reloads it) -->
+<div id="yt-wrap"><div id="yt-player"></div><div id="local-art" hidden><span>Playing your MP3</span></div></div>
+
+<aside class="dock" id="dock" hidden>
+  <div class="dock-video-spacer"></div>
+  <div class="dock-head">
+    <h2>Up next</h2>
+    <button id="q-clear" class="small" title="Remove all manually queued tracks">Clear queue</button>
+  </div>
+  <ol class="queue" id="queue"></ol>
+  <div class="dock-head"><h2>History</h2></div>
+  <ol class="queue history" id="history"></ol>
+</aside>
+
+<footer class="pbar" id="pbar" hidden>
+  <img id="np-thumb" alt="">
+  <div class="np">
+    <div class="np-title" id="np-title"></div>
+    <div class="np-sub" id="np-sub"></div>
+  </div>
+  <div class="pctl">
+    <button id="p-prev" class="icon" title="Previous (P)" aria-label="Previous">⏮</button>
+    <button id="p-play" class="icon play" title="Play / pause (K)" aria-label="Play or pause">▶</button>
+    <button id="p-next" class="icon" title="Next (N)" aria-label="Next">⏭</button>
+  </div>
+  <div class="seek">
+    <span id="p-time">0:00</span>
+    <input id="p-seek" type="range" min="0" max="1000" value="0" aria-label="Seek">
+    <span id="p-dur">0:00</span>
+  </div>
+  <input id="p-vol" type="range" min="0" max="100" value="80" title="Volume" aria-label="Volume">
+  <div class="popts">
+    <select id="p-order" title="How the next track is chosen (after your queue)">
+      <option value="order">In list order</option>
+      <option value="shuffle">Shuffle, no repeats</option>
+      <option value="spread">Shuffle, spread channels</option>
+      <option value="random">Random, anything</option>
+      <option value="fresh">Least recently played</option>
+    </select>
+    <select id="p-source" title="Which tracks auto-play picks from">
+      <option value="view">From current filter</option>
+      <option value="all">From whole playlist</option>
+    </select>
+    <button id="p-repeat" class="icon" title="Repeat: off" aria-label="Repeat">🔁</button>
+    <div class="seg" role="group" aria-label="Player mode">
+      <button data-mode="video" title="Video in side panel">Video</button>
+      <button data-mode="mini" title="Small floating video">Mini</button>
+      <button data-mode="audio" title="Controls only">Audio</button>
+    </div>
+    <button id="p-queue" class="icon" title="Show queue" aria-label="Show queue">☰</button>
+  </div>
+</footer>
+
+<aside class="panel" id="panel" hidden>
+  <div class="panel-head">
+    <h2>Settings</h2>
+    <button id="panel-close" class="icon" aria-label="Close">✕</button>
+  </div>
+  <form id="settings" class="settings">
+    <fieldset>
+      <legend>Auto-sync</legend>
+      <label>Run sync every
+        <select name="auto_interval_hours">
+          <option value="0">Off</option>
+          <option value="1">1 hour</option>
+          <option value="3">3 hours</option>
+          <option value="6">6 hours</option>
+          <option value="12">12 hours</option>
+          <option value="24">24 hours</option>
+          <option value="72">3 days</option>
+          <option value="168">7 days</option>
+        </select>
+      </label>
+      <div class="hint" id="sched-info"></div>
+      <div class="hint">Runs while the app is running (see start_hidden.vbs to run it in the background at login).</div>
+    </fieldset>
+    <fieldset>
+      <legend>Source</legend>
+      <label>Playlist URL <input name="playlist_url" type="url" required></label>
+    </fieldset>
+    <fieldset>
+      <legend>MP3 output</legend>
+      <label>Folder <input name="output_dir" required></label>
+      <div class="hint">Each playlist downloads into its own subfolder, named after the playlist.</div>
+      <label>Quality
+        <select name="audio_quality">
+          <option value="128">128 kbps</option>
+          <option value="192">192 kbps (recommended)</option>
+          <option value="256">256 kbps</option>
+          <option value="320">320 kbps</option>
+          <option value="V2">VBR V2 (~190 kbps)</option>
+          <option value="V0">VBR V0 (~245 kbps)</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" name="square_cover"> Crop cover to square</label>
+      <label class="check"><input type="checkbox" name="parse_artist"> Take artist / title from video title ("Artist - Song", "Song / Artist")</label>
+      <label>File name template <input name="filename_template" spellcheck="false"></label>
+      <div class="hint">yt-dlp template; meta_artist / meta_title are the tags written to the file.</div>
+      <label>ffmpeg folder <input name="ffmpeg_location" placeholder="auto-detect"></label>
+      <div class="hint" id="env-info"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Age-restricted videos</legend>
+      <label>Retry failed downloads signed in, with cookies from
+        <select name="cookies_browser">
+          <option value="">— don't retry —</option>
+          <option value="firefox">Firefox</option>
+          <option value="chrome">Chrome</option>
+          <option value="edge">Edge</option>
+          <option value="brave">Brave</option>
+          <option value="opera">Opera</option>
+          <option value="vivaldi">Vivaldi</option>
+        </select>
+      </label>
+      <label>…or cookies.txt file <input name="cookies_file" placeholder="path (wins over the browser)" spellcheck="false"></label>
+      <div class="hint">Every track is tried signed out first; only failures (age-restricted, "confirm you're not a bot") are retried with your YouTube login.
+        Copyright / country blocks aren't retried. Chrome and Edge usually won't hand out cookies on Windows, so use Firefox or a cookies.txt.
+        Heavy downloading can get an account flagged: a spare account is safer.</div>
+    </fieldset>
+    <div class="row">
+      <button type="submit" class="primary">Save settings</button>
+      <span class="saved" id="saved"></span>
+    </div>
+  </form>
+
+  <div class="row tools">
+    <button id="btn-folder">Open music folder</button>
+    <button id="btn-restart">Restart app</button>
+    <button id="btn-quit" class="danger">Quit app</button>
+  </div>
+
+  <div class="panel-head"><h2>Activity log</h2><label class="check"><input type="checkbox" id="log-verbose"> verbose</label></div>
+  <div class="log" id="log"></div>
+</aside>
+
+<script src="/static/app.js"></script>
+<script src="/static/player.js"></script>
+<script src="https://www.youtube.com/iframe_api" async></script>
+</body>
+</html>
