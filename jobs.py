@@ -1,7 +1,8 @@
-"""Background jobs (refresh / sync / download), activity log and auto-sync scheduler.
+"""Background jobs (refresh / sync / download / analyze), activity log and auto-sync scheduler.
 
 Only one job runs at a time; the web UI polls `snapshot()` for progress."""
 import collections
+import concurrent.futures
 import glob
 import os
 import re
@@ -56,7 +57,7 @@ class YtLogger:
 
 
 class Runner:
-    JOBS = ('refresh', 'sync', 'download')
+    JOBS = ('refresh', 'sync', 'download', 'analyze')
 
     def __init__(self, db, defaults):
         self.db = db
@@ -128,9 +129,13 @@ class Runner:
         if self.cancel.is_set():
             return refresh_msg
         dl_msg = self._job_download()
-        if not self.cancel.is_set():
-            self.db.set_settings(last_sync_at=int(time.time()))
-        return f'{refresh_msg}; {dl_msg}'
+        if self.cancel.is_set():
+            return f'{refresh_msg}; {dl_msg}'
+        self.db.set_settings(last_sync_at=int(time.time()))
+        msg = f'{refresh_msg}; {dl_msg}'
+        if self.db.unmeasured_tracks():  # leftovers: older downloads, or a measurement that failed during download
+            msg += f'; {self._job_analyze()}'
+        return msg
 
     def _job_download(self, ids=None):
         s = self.settings()
@@ -168,7 +173,8 @@ class Runner:
                     try:
                         path, artist, track = self._download_with_fallback(ydl, dl_settings, hook, folder, t['id'])
                         self.db.update_track(t['id'], file_path=path, downloaded_at=int(time.time()),
-                                             artist=artist, track=track, error=None)
+                                             artist=artist, track=track, error=None,
+                                             **self._measure(path, s['ffmpeg_location']))
                         ok += 1
                     except yt.DownloadCancelled:
                         self._cleanup_partial(folder, t['id'])
@@ -188,6 +194,45 @@ class Runner:
                 self._signed_in = None
         self.state.update(done=ok + failed, current=None, percent=None)
         return f'{ok} downloaded, {failed} failed' + (f', {len(todo) - ok - failed} skipped' if self.cancel.is_set() else '')
+
+    def _measure(self, path, ffmpeg_override):
+        """{'loudness', 'true_peak'} of an MP3; both None (measured again later) if ffmpeg fails."""
+        try:
+            lufs, peak = yt.measure_loudness(path, yt.find_ffmpeg(ffmpeg_override))
+            return {'loudness': lufs, 'true_peak': peak}
+        except Exception as e:
+            self.log.add('warn', f'{os.path.basename(path)}: {e}')
+            return {'loudness': None, 'true_peak': None}
+
+    def _job_analyze(self):
+        """Measure the loudness of downloaded MP3s that don't have it yet (the player normalizes volume with it)."""
+        s = self.settings()
+        todo = [t for t in self.db.unmeasured_tracks() if os.path.exists(t['file_path'])]
+        if not todo:
+            return 'loudness: nothing to measure'
+        self.state.update(phase='Measuring loudness', total=len(todo), done=0, current=None, percent=None)
+        ok = failed = 0
+        # ffmpeg does the work, so threads are enough; leave a couple of cores for playback and the UI
+        with concurrent.futures.ThreadPoolExecutor(max(1, min(8, (os.cpu_count() or 2) - 2))) as pool:
+            futures = {}
+            for t in todo:
+                futures[pool.submit(lambda p=t['file_path']: None if self.cancel.is_set()
+                                    else self._measure(p, s['ffmpeg_location']))] = t
+            for f in concurrent.futures.as_completed(futures):
+                vals = f.result()
+                if vals is None:  # skipped after cancel
+                    continue
+                if vals['loudness'] is None:
+                    failed += 1
+                else:
+                    self.db.update_track(futures[f]['id'], **vals)
+                    ok += 1
+                self.state['done'] = ok + failed
+                if self.state['done'] % 25 == 0:
+                    self.tracks_rev += 1
+        self.tracks_rev += 1
+        msg = f'loudness measured for {ok} tracks' + (f', {failed} failed' if failed else '')
+        return msg + (f', {len(todo) - ok - failed} skipped' if self.cancel.is_set() else '')
 
     def _download_with_fallback(self, ydl, dl_settings, hook, folder, video_id):
         """Download signed out; if that fails in a way cookies could fix, try once more signed in."""

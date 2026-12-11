@@ -4,6 +4,7 @@ import glob
 import os
 import re
 import shutil
+import subprocess
 
 import yt_dlp
 from yt_dlp.cookies import CookieLoadError
@@ -272,6 +273,27 @@ def make_downloader(settings, album, logger, progress_hook, cookies=None):
     return ydl
 
 
+_LUFS = re.compile(r'Integrated loudness:\s*I:\s*(-?[\d.]+|-inf) LUFS')
+_PEAK = re.compile(r'True peak:\s*Peak:\s*(-?[\d.]+|-inf) dBFS')
+
+
+def measure_loudness(path, ffmpeg_dir):
+    """(integrated loudness in LUFS, true peak in dBTP) of an audio file, by EBU R128 (~2 s for a 4-min track).
+
+    Silence reports -70 LUFS and a -inf peak; both are floored at -70 so they stay valid JSON."""
+    exe = os.path.join(ffmpeg_dir, 'ffmpeg') if ffmpeg_dir else 'ffmpeg'
+    p = subprocess.run(
+        [exe, '-hide_banner', '-nostats', '-i', path, '-map', '0:a:0',  # skip the embedded cover "video" stream
+         '-af', 'ebur128=peak=true:framelog=quiet', '-f', 'null', '-'],
+        capture_output=True, text=True, encoding='utf-8', errors='replace',
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), timeout=300)
+    summary = p.stderr[p.stderr.rfind('Summary:'):]
+    lufs, peak = _LUFS.search(summary), _PEAK.search(summary)
+    if p.returncode or not lufs or not peak:
+        raise RuntimeError(f'loudness measurement failed: {p.stderr.strip().splitlines()[-1:] or p.returncode}')
+    return max(-70.0, float(lufs[1])), max(-70.0, float(peak[1]))
+
+
 def download_one(ydl, video_id):
     """Download + convert one video. Returns (final_mp3_path, artist, title)."""
     info = ydl.extract_info(f'https://www.youtube.com/watch?v={video_id}', download=True)
@@ -281,4 +303,5 @@ def download_one(ydl, video_id):
 
 __all__ = ['DownloadCancelled', 'CookieLoadError', 'fetch_playlist', 'make_downloader', 'download_one', 'classify',
            'cookie_opts', 'cookies_might_help', 'COOKIE_BROWSERS', 'js_runtime', 'find_ffmpeg', 'guess_tags', 'playlist_folder',
+           'measure_loudness',
            'QUALITY_CHOICES', 'DEFAULT_TEMPLATE']

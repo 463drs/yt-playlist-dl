@@ -24,7 +24,9 @@ CREATE TABLE IF NOT EXISTS tracks (
     track         TEXT,
     error         TEXT,                -- last download error
     play_count    INTEGER NOT NULL DEFAULT 0,  -- plays in the web player (streamed from YouTube)
-    last_played   INTEGER
+    last_played   INTEGER,
+    loudness      REAL,                -- integrated loudness of the MP3 (LUFS); NULL = not measured yet
+    true_peak     REAL                 -- its true peak (dBTP)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 """
@@ -33,6 +35,8 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 MIGRATIONS = {
     'play_count': 'INTEGER NOT NULL DEFAULT 0',
     'last_played': 'INTEGER',
+    'loudness': 'REAL',
+    'true_peak': 'REAL',
 }
 
 
@@ -118,6 +122,12 @@ class DB:
             for vid in removed:
                 self.update_track(vid, in_playlist=0, removed_at=now)
         return added, removed
+
+    def unmeasured_tracks(self):
+        """Downloaded tracks whose loudness isn't known yet (the caller checks the file still exists)."""
+        with self.lock:
+            return [dict(r) for r in self.conn.execute(
+                'SELECT * FROM tracks WHERE file_path IS NOT NULL AND loudness IS NULL ORDER BY position')]
 
     def downloadable_tracks(self):
         with self.lock:

@@ -357,7 +357,8 @@ function renderJob() {
     if (job.phase === 'Downloading') {
       text = `Downloading ${job.done + 1}/${job.total}` + (job.current ? ` — ${job.current.title}` : '') +
         (job.percent != null ? ` (${job.percent}%)` : '');
-    } else text = `${job.phase || job.job}…`;
+    } else if (job.total) text = `${job.phase} ${job.done}/${job.total}…`;
+    else text = `${job.phase || job.job}…`;
   } else if (job.last) {
     const l = job.last;
     text = `Last ${l.job}: ${l.result}${l.message ? ' — ' + l.message : ''} (${fmtAgo(l.finished_at)})`;

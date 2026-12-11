@@ -46,6 +46,46 @@ window.Player = (() => {
   audio.preload = 'auto';
   audio.volume = prefs.volume / 100;
 
+  // Loudness normalization for local MP3s: each track is gained to TARGET_LUFS from its measured loudness, so
+  // one slider position sounds about as loud on every track. -14 LUFS is roughly where YouTube normalizes to,
+  // so MP3s and streamed tracks match too. Boosting needs Web Audio (audio.volume stops at 1); a boost is
+  // capped so the true peak stays under -1 dBTP, and at MAX_BOOST_DB for very quiet tracks.
+  const TARGET_LUFS = -14;
+  const MAX_BOOST_DB = 12;
+  let actx = null;             // AudioContext, made on the first play (browsers need a user gesture)
+  let gainNode = null;
+
+  function trackGain(id) {
+    const t = byId(id);
+    if (t?.loudness == null) return 1;  // not measured yet
+    let db = TARGET_LUFS - t.loudness;
+    if (db > 0) db = Math.min(db, MAX_BOOST_DB, Math.max(0, -1 - (t.true_peak ?? 0)));
+    return 10 ** (db / 20);
+  }
+
+  function applyVolume() {
+    const g = src === 'file' && current ? trackGain(current) : 1;
+    if (gainNode) gainNode.gain.value = g;
+    // without Web Audio, normalization can only turn tracks down
+    audio.volume = (prefs.volume / 100) * (gainNode ? 1 : Math.min(1, g));
+  }
+
+  function audioGraph() {
+    if (actx) {
+      if (actx.state === 'suspended') actx.resume().catch(() => {});
+      return;
+    }
+    try {
+      actx = new AudioContext();
+      gainNode = actx.createGain();
+      actx.createMediaElementSource(audio).connect(gainNode).connect(actx.destination);
+    } catch (e) {
+      console.warn('Web Audio unavailable, normalization will only attenuate', e);
+      actx = gainNode = null;
+    }
+    applyVolume();
+  }
+
   const byId = (id) => tracks.find((t) => t.id === id);
   const hasFile = (id) => !!byId(id)?.downloaded;
   const playableTrack = (t) => t && !t._gone && (!noEmbed.has(t.id) || t.downloaded);
@@ -57,9 +97,13 @@ window.Player = (() => {
     duration: () => (src === 'file' ? (Number.isFinite(audio.duration) ? audio.duration : 0)
       : ytReady ? yt.getDuration() : 0) || 0,
     seek(s) { if (src === 'file') audio.currentTime = s; else if (ytReady) yt.seekTo(s, true); },
-    play() { if (src === 'file') audio.play().catch(() => {}); else withPlayer(() => yt.playVideo()); },
+    play() { if (src === 'file') playAudio(); else withPlayer(() => yt.playVideo()); },
     pause() { if (src === 'file') audio.pause(); else if (ytReady) yt.pauseVideo(); },
   };
+  function playAudio() {
+    audioGraph();
+    audio.play().catch(() => {});
+  }
   const pool = () => (prefs.source === 'view' ? view.filter(playableTrack)
     : tracks.filter((t) => playableTrack(t) && t.in_playlist));
 
@@ -224,8 +268,9 @@ window.Player = (() => {
     pending = null;  // drop a YouTube load still waiting for the API
     if (ytReady) yt.stopVideo();
     audio.src = `/api/audio/${encodeURIComponent(id)}`;
+    applyVolume();
     if (start) audio.addEventListener('loadedmetadata', () => { audio.currentTime = start; }, { once: true });
-    if (autoplay) audio.play().catch(() => {});
+    if (autoplay) playAudio();
     else { isPlaying = false; renderControls(); }
     showArt();
   }
@@ -254,7 +299,7 @@ window.Player = (() => {
   });
   audio.addEventListener('ended', () => {
     if (src !== 'file') return;
-    if (prefs.repeat === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); } else next();
+    if (prefs.repeat === 'one') { audio.currentTime = 0; playAudio(); } else next();
   });
   audio.addEventListener('error', () => {
     if (src !== 'file' || !audio.getAttribute('src')) return;
@@ -419,7 +464,7 @@ window.Player = (() => {
   });
   $('#p-vol').addEventListener('input', () => {
     prefs.volume = Number($('#p-vol').value);
-    audio.volume = prefs.volume / 100;
+    applyVolume();
     if (ytReady) { yt.setVolume(prefs.volume); if (yt.isMuted()) yt.unMute(); }
     savePrefs();
   });
@@ -487,7 +532,7 @@ window.Player = (() => {
         const pos = store.get('position', null);
         if (pos && byId(pos.id)) load(pos.id, { remember: false, start: pos.at, autoplay: false });
       }
-      if (current) { refill(); renderQueue(); nodes.get(current)?.el.classList.add('playing'); }
+      if (current) { refill(); renderQueue(); nodes.get(current)?.el.classList.add('playing'); applyVolume(); }
     },
   };
 })();

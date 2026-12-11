@@ -330,6 +330,8 @@ def main():
             webbrowser.open(f'http://{HOST}:{PORT}/')
         return
     runner.start_scheduler()
+    if any(os.path.exists(t['file_path']) for t in db.unmeasured_tracks()):
+        runner.start('analyze')  # loudness for volume normalization: backfills existing MP3s once
     print(f'✔ Playlist Sync started -> http://{HOST}:{PORT}/', flush=True)
     if '--no-browser' not in sys.argv:
         threading.Timer(1.0, lambda: webbrowser.open(f'http://{HOST}:{PORT}/')).start()
